@@ -1,6 +1,6 @@
 {
   "name": "usage-band",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A slim band above the message box with your Claude Code activity grid, tokens, streak and plan limits",
   "types": "./types/index.d.ts",
   "author": {
