@@ -1,0 +1,151 @@
+import { expect, test } from 'claude-code/testing'
+
+import { fmtDay, fmtDuration, fmtModel, fmtNum, heatmapSvg } from '../hooks/register'
+
+const PANE = {
+  plugin: 'usage-band',
+  component: 'Pane',
+  requestId: 'usage-band',
+  props: {
+    title: 'Stats',
+    isFocused: false,
+    bodyColumns: 60,
+    placement: 'dock',
+    scroll: { offset: 0, bodyRows: 40 },
+    view: {},
+  },
+} as const
+
+const range = {
+  sessions: 186, messages: 22402, activeDays: 115, spanDays: 174,
+  longestSessionMs: 533520000, longestStreak: 12, currentStreak: 12,
+  mostActiveDay: '2026-11-24', favoriteModel: 'claude-opus-5-5', peakHour: 15,
+  tokens: { input: 310000, output: 9800000, cacheRead: 2300000000, cacheWrite: 94000000, total: 2404110000 },
+  models: [{ name: 'claude-opus-5-5', tokens: 1.3e9 }, { name: 'claude-sonnet-5', tokens: 1.1e9 }],
+  perDayMsgs: { '2026-11-24': 560, '2026-11-30': 40 },
+  book: { name: 'The Hobbit', times: 82 },
+}
+const DATA = { computedAt: 0, all: range, d30: range, d7: range }
+
+test('formats match the official screen', () => {
+  expect(fmtNum(2404110000)).toBe('2.4B')
+  expect(fmtNum(1100000)).toBe('1.1M')
+  expect(fmtDuration(533520000)).toBe('6d 4h')
+  expect(fmtModel('claude-sonnet-5')).toBe('Sonnet 5')
+  expect(fmtModel('claude-opus-5-5')).toBe('Opus 5.5')
+  expect(fmtModel('claude-haiku-4-5-20251001')).toBe('Haiku 4.5')
+  expect(fmtDay('2026-11-24')).toBe('Nov 24')
+  expect(heatmapSvg(range.perDayMsgs).startsWith('<svg')).toBe(true)
+})
+
+test('the pane shows the stored numbers', async ($, on) => {
+  on('state.get', (_, e) => (e.key === 'data' ? { value: { value: DATA, version: 1 } } : { value: { value: undefined, version: 0 } }))
+
+  for (const surface of ['desktop', 'terminal'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect((await ui.find({ type: 'Text', text: /^Opus 5\.5$/ }))?.text).toBe('Opus 5.5')
+    expect((await ui.find({ type: 'Text', text: /^6d 4h$/ }))?.text).toBe('6d 4h')
+    expect((await ui.find({ type: 'Text', text: /^115\/174$/ }))?.text).toBe('115/174')
+    await ui.unmount()
+  }
+})
+
+const BAND = {
+  plugin: 'usage-band',
+  component: 'AbovePrompt',
+  requestId: 'band',
+  props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 12, bodyColumns: 100, scroll: { offset: 0, bodyRows: 11 }, view: {} },
+} as const
+
+test('the band above the message box shows the grid and key numbers', async ($, on) => {
+  on('state.get', (_, e) => (e.key === 'data' ? { value: { value: DATA, version: 1 } } : { value: { value: undefined, version: 0 } }))
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect((await ui.find({ type: 'Text', text: /^2\.4B$/ }))?.text).toBe('2.4B')
+  expect((await ui.find({ type: 'Text', text: /^12d$/ }))?.text).toBe('12d')
+  expect(await ui.find({ type: 'Text', text: /^186$/ })).toBe(undefined)
+  expect(await ui.find({ type: 'Text', text: /^115\/174$/ })).toBe(undefined)
+  expect((await ui.find({ type: 'Button', key: 'band-refresh' })) !== undefined).toBe(true)
+  await ui.unmount()
+})
+
+test('the band shows the 5-hour and weekly limits', async ($, on) => {
+  const LIMITS = [
+    { kind: 'seven_day', percentUsed: 3, resetsAt: '2026-12-04T01:00:00Z' },
+    { kind: 'five_hour', percentUsed: 23.4, resetsAt: '2026-12-01T11:20:00Z' },
+  ]
+  on('state.get', (_, e) =>
+    e.key === 'data' ? { value: { value: DATA, version: 1 } }
+      : e.key === 'limits' ? { value: { value: LIMITS, version: 1 } }
+        : { value: { value: undefined, version: 0 } })
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect((await ui.find({ type: 'Text', text: /^5-hour limit\s*$/ }))?.text?.trim()).toBe('5-hour limit')
+  expect((await ui.find({ type: 'Text', text: /^Weekly, all models\s*$/ }))?.text?.trim()).toBe('Weekly, all models')
+  expect((await ui.find({ type: 'Text', text: /23%$/ })) !== undefined).toBe(true)
+  await ui.unmount()
+})
+
+test('Cut hides the band', async ($, on) => {
+  on('state.get', (_, e) => (e.key === 'data' ? { value: { value: DATA, version: 1 } } : e.key === 'isCut' ? { value: { value: true, version: 1 } } : { value: { value: undefined, version: 0 } }))
+  on('ui.render', ($, e) => {
+    const { Text } = $.ui.resolve(e)
+    return <Text>engine</Text>
+  })
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /^186$/ })).toBe(undefined)
+  await ui.unmount()
+})
+
+test('a closed band leaves only the blue reopen icon', async ($, on) => {
+  on('state.get', (_, e) => (e.key === 'data' ? { value: { value: DATA, version: 1 } } : e.key === 'isCut' ? { value: { value: true, version: 1 } } : { value: { value: undefined, version: 0 } }))
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect((await ui.find({ type: 'Button', key: 'band-open' })) !== undefined).toBe(true)
+  expect(await ui.find({ type: 'Text', text: /^2\.4B$/ })).toBe(undefined)
+  await ui.unmount()
+})
+
+test('while folding, the band shows the fold line, not the numbers', async ($, on) => {
+  on('state.get', (_, e) => (e.key === 'data' ? { value: { value: DATA, version: 1 } } : e.key === 'foldStep' ? { value: { value: 1, version: 1 } } : { value: { value: undefined, version: 0 } }))
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect((await ui.find({ type: 'Client' })) !== undefined).toBe(true)
+  expect(await ui.find({ type: 'Text', text: /^2\.4B$/ })).toBe(undefined)
+  await ui.unmount()
+})
+
+test('the fold line shrinks into the centre frame by frame', async ($, on) => {
+  on('state.get', (_, e) => (e.key === 'data' ? { value: { value: DATA, version: 1 } } : e.key === 'foldStep' ? { value: { value: 1, version: 1 } } : { value: { value: undefined, version: 0 } }))
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  await ui.resize({ columns: 100, rows: 1, in: 'fold' })
+  const len = async () => ((await ui.find({ type: 'Text', text: /━/, in: 'fold' }))?.text ?? '').length
+  await ui.advance(0)
+  const first = await len()
+  await ui.advance(350)
+  const middle = await len()
+  await ui.advance(400)
+  const last = await len()
+  expect(first > 90).toBe(true)
+  expect(middle < first && middle > last).toBe(true)
+  expect(last).toBe(1)
+  await ui.unmount()
+})
+
+test('a second fold plays from the start, not from the finished first', async ($, on) => {
+  let run = 1
+  on('state.get', (_, e) => (e.key === 'data' ? { value: { value: DATA, version: 1 } } : e.key === 'foldStep' ? { value: { value: 1, version: 1 } } : e.key === 'foldRun' ? { value: { value: run, version: run } } : { value: { value: undefined, version: 0 } }))
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  await ui.resize({ columns: 100, rows: 1, in: 'fold' })
+  const len = async () => ((await ui.find({ type: 'Text', text: /━/, in: 'fold' }))?.text ?? '').length
+  await ui.advance(800)
+  expect(await len()).toBe(1)
+  run = 2
+  await ui.redraw()
+  await ui.advance(0)
+  expect((await len()) > 90).toBe(true)
+  await ui.unmount()
+})
+
+test('with nothing counted yet it says so', async ($, on) => {
+  on('state.get', () => ({ value: { value: undefined, version: 0 } }))
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await ui.find({ type: 'Text' }))?.text).toBe('Loading your stats…')
+  await ui.unmount()
+})
