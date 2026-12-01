@@ -163,6 +163,32 @@ test('a narrow band uses short labels and drops the grid instead of wrapping', a
   await medium.unmount()
 })
 
+test('↻ reloads the plugins when the mod changed on disk, and only recounts when it did not', async ($, on) => {
+  let mtime = 1000
+  const ran: string[] = []
+  on('state.get', (_, e) => (e.key === 'data' ? { value: { value: DATA, version: 1 } } : { value: { value: undefined, version: 0 } }))
+  on('fs.stat', () => ({ value: { kind: 'file', size: 10, mtimeMs: mtime, isLink: false } }))
+  on('command.register', () => ({ value: { command: 'usage-band' } }))
+  on('command.run', (_, e) => { ran.push(e.command); return { text: '' } })
+  on('process.run', () => ({ value: { exitCode: 0, stdout: JSON.stringify(DATA), stderr: '' } }))
+  on('store.get', () => ({ value: undefined }))
+  on('store.set', () => ({ value: undefined }))
+  on('session.usage', () => ({ value: { rateLimits: [] } }))
+  on('ui.panes', () => ({ value: [] }))
+  on('clock.every', () => ({ value: undefined }))
+  on('clock.now', () => ({ value: 0 }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  await ui.press({ key: 'band-refresh' })
+  expect(ran.includes('reload-plugins')).toBe(false)
+  mtime = 2000
+  await ui.press({ key: 'band-refresh' })
+  expect(ran.includes('reload-plugins')).toBe(true)
+  await ui.unmount()
+})
+
 test('with nothing counted yet it says so', async ($, on) => {
   on('state.get', () => ({ value: { value: undefined, version: 0 } }))
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
