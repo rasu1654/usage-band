@@ -131,20 +131,63 @@ export function countError(err: unknown): string {
   return "Couldn't count your usage. Press ↻ to try again."
 }
 
+// The mod's own files, as size and last-change time, so ↻ can tell when a newer
+// version of the mod is on disk than the one this session loaded.
+const CODE_FILES = ['hooks/register.tsx', 'hooks/fold-line.tsx', 'scripts/count.mjs', '.claude-plugin/plugin.json']
+let loadedFingerprint: string | undefined
+
+async function codeFingerprint($: EngineInterface): Promise<string | undefined> {
+  try {
+    const parts = await Promise.all(CODE_FILES.map(async f => {
+      const st = await $.fs.stat(`${$.plugin.root}/${f}`)
+      return `${f}:${st.size}:${st.mtimeMs}`
+    }))
+    return parts.join('|')
+  } catch {
+    return undefined
+  }
+}
+
+// ↻: when the mod's files changed since this session loaded them, reload the
+// plugins (as /reload-plugins does) so this session runs the new version;
+// otherwise just count again.
+async function refreshOrReload($: EngineInterface): Promise<void> {
+  const now = await codeFingerprint($)
+  if (loadedFingerprint !== undefined && now !== undefined && now !== loadedFingerprint) {
+    try {
+      // The reload redraws the band with the new version; no status is needed.
+      await $.command.run({ command: 'reload-plugins' })
+      return
+    } catch {
+      // A host that can't reload: fall back to counting again.
+    }
+  }
+  await refresh($)
+}
+
+// Sets the band's status line; never throws, so a failed write can't break a count.
+async function setStatus($: EngineInterface, text: () => string): Promise<void> {
+  try {
+    await update($, status, text)
+  } catch {
+    // The status is cosmetic; the next count sets it again.
+  }
+}
+
 function refresh($: EngineInterface): Promise<void> {
   if (running) return running
   running = (async () => {
     try {
-      await update($, status, () => 'Counting…')
+      await setStatus($, () => 'Counting…')
       const script = `${$.plugin.root}/scripts/count.mjs`
       const r = await $.process.run(['node', script], { timeoutMs: 600000 })
       if (r.exitCode !== 0) throw new Error(r.stderr.slice(0, 200) || `exit ${r.exitCode}`)
       const fresh = JSON.parse(r.stdout) as StatsData
       await update($, data, () => fresh)
       await $.store.set(STORE_KEY, fresh)
-      await update($, status, () => '')
+      await setStatus($, () => '')
     } catch (err) {
-      await update($, status, () => countError(err))
+      await setStatus($, () => countError(err))
     } finally {
       running = null
     }
@@ -361,7 +404,7 @@ async function drawBand($: EngineInterface, e: RenderInput<'AbovePrompt'>) {
           label={note ? '…' : '↻'}
           plain
           dimColor
-          onPress={() => void refresh($)}
+          onPress={() => void refreshOrReload($)}
         />
       </Box>
     </Box>
@@ -442,6 +485,7 @@ export const register: Register = on => {
     // This desktop app draws no floating widgets (a widget request lands in the
     // right-hand dock), so no pane opens by itself; /usage-band shows the card.
     if ((await $.ui.panes()).some(p => p.id === PANE)) void $.ui.close({ id: PANE })
+    loadedFingerprint = await codeFingerprint($)
     void refresh($)
     $.clock.every(REFRESH_EVERY_MS, () => void refreshSoon($))
     return started
