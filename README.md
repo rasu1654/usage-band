@@ -18,7 +18,7 @@ Type `/usage-band` to open the full stats card in a panel, with every number and
 
 ![The full stats card](docs/full-card.png)
 
-The numbers follow the same rules as Claude Code's own `/stats` screen, so the two agree. Each reply counts once, even when your logs hold several copies of it.
+The numbers aim to match what Claude Code's `/stats` screen shows. Each reply counts once, even when your logs hold several copies of it. The "more tokens than" books are well-known public-domain works, sized by our own rough estimate (word count × 1.33).
 
 ## Install
 
@@ -45,7 +45,12 @@ Answer `y` to add the marketplace, then pick a scope. The band appears in each s
 
 ## Privacy
 
-Everything stays on your computer. The script reads your own session logs in `~/.claude/projects` and keeps a cache in `~/.claude/usage-band-cache.json`. Nothing is sent anywhere. The plan-limit percentages come from what Claude Code already reports after each reply.
+Everything stays on your computer. Nothing is sent anywhere: the band makes no network requests.
+
+- **What it reads:** your own Claude Code session logs in `~/.claude/projects` (or `$CLAUDE_CONFIG_DIR/projects` if you moved your Claude folder).
+- **What it keeps:** only counts, never what you or Claude wrote. For each reply: its time, the model's name, the token numbers and the message's id. For each log file: its path, size and last-change time, so later counts skip files that haven't changed. These go into one cache file, `~/.claude/usage-band-cache.json`. File paths include your project folder names, so the cache stays on your computer and is never shared. Delete it any time; the band rebuilds it.
+- **What runs:** one small Node script, `scripts/count.mjs`, started by the band on your computer. It reads the files above and writes only that cache file.
+- **Plan limits:** the 5-hour and weekly percentages come from what Claude Code already reports after each reply.
 
 The first count of a large history takes a few seconds. After that only changed files are read again.
 
