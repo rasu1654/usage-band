@@ -1,14 +1,17 @@
-// Counts Claude Code usage from ~/.claude/projects/**/*.jsonl and prints one
-// JSON summary. Same rules as the official /stats screen in Claude Code 2.1.330:
-// each reply counted once across all files (key = message.id + requestId),
+// Counts Claude Code usage from the session logs in <claude folder>/projects and
+// prints one JSON summary. It aims to match what the /stats screen shows: each
+// reply is counted once across all files (key = message.id + requestId), with
 // output tokens taken from the reply's final (largest) copy.
-// A cache of per-file results keeps later runs to the files that changed.
+// It keeps only counts (times, model names, token numbers, message ids), never
+// message text. A cache of per-file results keeps later runs to changed files.
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 
-const ROOT = path.join(os.homedir(), '.claude', 'projects')
-const CACHE = path.join(os.homedir(), '.claude', 'usage-band-cache.json')
+// The Claude folder: CLAUDE_CONFIG_DIR when the person moved it, else ~/.claude.
+const BASE = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude')
+const ROOT = path.join(BASE, 'projects')
+const CACHE = path.join(BASE, 'usage-band-cache.json')
 const CACHE_VERSION = 3
 
 const pad = n => String(n).padStart(2, '0')
@@ -83,7 +86,9 @@ for (const f of files) {
 }
 try { fs.writeFileSync(CACHE, JSON.stringify(next)) } catch {}
 
-const BOOKS = [['The Little Prince', 22000], ['The Old Man and the Sea', 35000], ['A Christmas Carol', 37000], ['Animal Farm', 39000], ['Fahrenheit 451', 60000], ['The Great Gatsby', 62000], ['Slaughterhouse-Five', 64000], ['Brave New World', 83000], ['The Catcher in the Rye', 95000], ["Harry Potter and the Philosopher's Stone", 103000], ['The Hobbit', 123000], ['1984', 123000], ['To Kill a Mockingbird', 130000], ['Pride and Prejudice', 156000], ['Dune', 244000], ['Moby-Dick', 268000], ['Crime and Punishment', 274000], ['A Game of Thrones', 381000], ['Anna Karenina', 468000], ['Don Quixote', 520000], ['The Lord of the Rings', 576000], ['The Count of Monte Cristo', 603000], ['Les Misérables', 689000], ['War and Peace', 730000]]
+// Well-known public-domain works, for the "~N× more tokens than <book>" line.
+// Our own rough estimates: each work's word count × 1.33 tokens per word.
+const BOOKS = [['The Raven', 1500], ['The Metamorphosis', 29000], ["Alice's Adventures in Wonderland", 35000], ['Hamlet', 40000], ['The Time Machine', 43000], ['Treasure Island', 89000], ['Frankenstein', 100000], ['The Adventures of Sherlock Holmes', 140000], ['A Tale of Two Cities', 180000], ['Dracula', 213000], ['Ulysses', 352000], ['the complete works of Shakespeare', 1180000]]
 
 const now = Date.now()
 const today = dayOf(now)
@@ -92,7 +97,7 @@ function summarize(sinceMs) {
   const replies = new Map()
   const perDayMsgs = {}
   const hourStarts = new Array(24).fill(0)
-  let sessions = 0, longestMs = 0, messages = 0, firstDay = null
+  let sessions = 0, longestMs = 0, messages = 0
   for (const rec of Object.values(next.files)) {
     if (!Number.isFinite(rec.first)) continue
     for (const r of rec.replies) {
