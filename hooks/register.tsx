@@ -3,9 +3,9 @@ import type { EngineInterface, Register, RenderInput } from 'claude-code'
 
 import type { Limit, RangeKey, RangeStats, StatsData } from '../types'
 
-// Stats card: the same numbers as Claude Code's official /stats screen,
-// counted from ~/.claude/projects by scripts/count.mjs, shown in a pane that
-// opens with every session.
+// Usage band: your Claude Code activity, counted from your own session logs by
+// scripts/count.mjs (numbers that aim to match the /stats screen), shown in a
+// slim band above the message box and, on /usage-band, a full card.
 
 const PANE = 'usage-band'
 const STORE_KEY = 'last-stats'
@@ -34,7 +34,8 @@ const RANGES: { key: RangeKey; label: string }[] = [
 ]
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
-const SHADES = ['#2a2a2a', '#1e4f9c', '#2f6fd1', '#5b93f0', '#a9c8fa']
+// Level 0 (no messages) is a mid grey drawn at 25% so it reads on light and dark.
+const SHADES = ['#808080', '#1e4f9c', '#2f6fd1', '#5b93f0', '#a9c8fa']
 
 export const fmtNum = (n: number): string =>
   n >= 1e9 ? `${(n / 1e9).toFixed(1)}B` : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n)
@@ -70,8 +71,8 @@ const fmtHour = (h: number | null): string =>
 const pad = (n: number) => String(n).padStart(2, '0')
 const dayKey = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 
-// GitHub-style grid of the last 26 weeks, shaded by messages per day with the
-// official quartile rule (p25 / p50 / p75 of the non-empty days).
+// GitHub-style grid of the last 26 weeks, shaded by messages per day in four
+// steps set by the quartiles (p25 / p50 / p75) of the days with any messages.
 export function heatmapSvg(perDay: Record<string, number>, weeks = 26, cell = 13, isBare = false, perDayTokens: Record<string, number> = {}): string {
   const counts = Object.values(perDay).filter(n => n > 0).sort((a, b) => a - b)
   const q = (p: number) => counts[Math.floor(counts.length * p)] ?? 0
@@ -94,7 +95,7 @@ export function heatmapSvg(perDay: Record<string, number>, weeks = 26, cell = 13
       }
       const k = dayKey(d)
       const n = perDay[k] ?? 0
-      parts.push(`<rect x="${left + w * (cell + gap)}" y="${top + r * (cell + gap)}" width="${cell}" height="${cell}" rx="2" fill="${SHADES[level(n)]}"><title>${DAYS[d.getDay()]} ${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}: ${fmtInt(n)} ${n === 1 ? 'message' : 'messages'}, ${fmtNum(perDayTokens[k] ?? 0)} tokens</title></rect>`)
+      parts.push(`<rect x="${left + w * (cell + gap)}" y="${top + r * (cell + gap)}" width="${cell}" height="${cell}" rx="2" fill="${SHADES[level(n)]}"${level(n) === 0 ? ' fill-opacity="0.25"' : ''}><title>${DAYS[d.getDay()]} ${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}: ${fmtInt(n)} ${n === 1 ? 'message' : 'messages'}, ${fmtNum(perDayTokens[k] ?? 0)} tokens</title></rect>`)
       d.setDate(d.getDate() + 1)
     }
   }
@@ -120,6 +121,16 @@ async function refreshSoon($: EngineInterface): Promise<void> {
   await refresh($)
 }
 
+// A short message for a failed count, with no file paths from the error.
+export function countError(err: unknown): string {
+  const text = String(err)
+  if (/ENOENT|not found|not recognized|cannot start|spawn/i.test(text)) {
+    return "Couldn't count: Node.js wasn't found. Install it from nodejs.org, then press ↻."
+  }
+  if (/timed? ?out/i.test(text)) return "Couldn't count: it took too long. Press ↻ to try again."
+  return "Couldn't count your usage. Press ↻ to try again."
+}
+
 function refresh($: EngineInterface): Promise<void> {
   if (running) return running
   running = (async () => {
@@ -133,7 +144,7 @@ function refresh($: EngineInterface): Promise<void> {
       await $.store.set(STORE_KEY, fresh)
       await update($, status, () => '')
     } catch (err) {
-      await update($, status, () => `Couldn't count: ${String(err).slice(0, 160)}`)
+      await update($, status, () => countError(err))
     } finally {
       running = null
     }
@@ -159,10 +170,10 @@ async function drawCard($: EngineInterface, e: RenderInput<'Pane'>) {
     )
   }
   const s: RangeStats = all[which]
-  const TILE = '#2b2b2b'
-  const LINE = '#333333'
+  // Theme colours, so the card reads in both light and dark mode.
+  const LINE = 'subtle'
   const tile = (label: string, value: string) => (
-    <Box key={`tile-${label}`} flexDirection="column" flexGrow={1} minWidth={112} backgroundColor={TILE} paddingX={1} paddingY={0.5}>
+    <Box key={`tile-${label}`} flexDirection="column" flexGrow={1} minWidth={112} borderStyle="round" borderColor={LINE} paddingX={1}>
       <Text dimColor size="caption">{label}</Text>
       <Text weight="bold" tabular>{value}</Text>
     </Box>
@@ -194,7 +205,7 @@ async function drawCard($: EngineInterface, e: RenderInput<'Pane'>) {
   }
 
   return (
-    <Box flexDirection="column" gap="sm" padding={1} borderStyle="round" borderColor="#333333">
+    <Box flexDirection="column" gap="sm" padding={1} borderStyle="round" borderColor={LINE}>
       {Svg && <Svg source={heatmapSvg(s.perDayMsgs, 26, 13, false, s.perDayTokens)} alt={`Activity over the last 26 weeks: ${s.activeDays} active days`} isInteractive />}
       <Box flexDirection="row" justifyContent="space-between" flexWrap="wrap" gap="xs">
         <Box flexDirection="row" gap="xs">
@@ -241,7 +252,7 @@ async function drawCard($: EngineInterface, e: RenderInput<'Pane'>) {
         <Box flexDirection="column" gap="xs">
           {s.models.length === 0 && <Text dimColor>No model usage in this range.</Text>}
           {s.models.slice(0, 12).map(m => (
-            <Box key={`model-${m.name}`} flexDirection="column" backgroundColor={TILE} paddingX={1} paddingY={0.5}>
+            <Box key={`model-${m.name}`} flexDirection="column" borderStyle="round" borderColor={LINE} paddingX={1}>
               <Box flexDirection="row" justifyContent="space-between">
                 <Text weight="semibold">{fmtModel(m.name)}</Text>
                 <Text tabular dimColor>{fmtNum(m.tokens)} · {pct(m.tokens).toFixed(1)}%</Text>
