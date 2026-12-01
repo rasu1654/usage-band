@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { fmtDay, fmtDuration, fmtModel, fmtNum, heatmapSvg } from '../hooks/register'
+import { countError, fmtDay, fmtDuration, fmtModel, fmtNum, heatmapSvg } from '../hooks/register'
 
 const PANE = {
   plugin: 'usage-band',
@@ -23,11 +23,11 @@ const range = {
   tokens: { input: 310000, output: 9800000, cacheRead: 2300000000, cacheWrite: 94000000, total: 2404110000 },
   models: [{ name: 'claude-opus-5-5', tokens: 1.3e9 }, { name: 'claude-sonnet-5', tokens: 1.1e9 }],
   perDayMsgs: { '2026-11-24': 560, '2026-11-30': 40 },
-  book: { name: 'The Hobbit', times: 82 },
+  book: { name: 'Frankenstein', times: 101 },
 }
 const DATA = { computedAt: 0, all: range, d30: range, d7: range }
 
-test('formats match the official screen', () => {
+test('numbers, times and models are formatted as expected', () => {
   expect(fmtNum(2404110000)).toBe('2.4B')
   expect(fmtNum(1100000)).toBe('1.1M')
   expect(fmtDuration(533520000)).toBe('6d 4h')
@@ -36,6 +36,13 @@ test('formats match the official screen', () => {
   expect(fmtModel('claude-haiku-4-5-20251001')).toBe('Haiku 4.5')
   expect(fmtDay('2026-11-24')).toBe('Nov 24')
   expect(heatmapSvg(range.perDayMsgs).startsWith('<svg')).toBe(true)
+})
+
+test('a failed count gives a plain message with no file paths', () => {
+  const missing = countError(new Error('spawn node ENOENT C:/Users/someone/.claude/plugins/x'))
+  expect(missing.includes('Node.js')).toBe(true)
+  expect(missing.includes('Users')).toBe(false)
+  expect(countError(new Error('SyntaxError at /home/someone/.claude/x.json')).includes('home')).toBe(false)
 })
 
 test('the pane shows the stored numbers', async ($, on) => {
