@@ -289,6 +289,16 @@ function drawIcon($: EngineInterface, e: RenderInput<'AbovePrompt'>) {
 
 // The band above the message box: one slim row as wide as the box. Left half,
 // the activity grid; right half, the key numbers. Cut hides it for this session.
+// Labels for the band, long when there is room and short when there isn't.
+const LONG_LABELS = { tokens: 'Tokens', five: '5-hour limit', week: 'Weekly, all models', streak: 'Streak', peak: 'Peak hour', favorite: 'Favorite' }
+const SHORT_LABELS = { tokens: 'Tokens', five: '5h', week: 'Week', streak: 'Streak', peak: 'Peak', favorite: 'Model' }
+
+// How the band fits its width in character cells: long labels from 120
+// cells, the grid from 80; below that, short labels and numbers only.
+export function bandLayout(columns: number): { isShort: boolean; showGrid: boolean } {
+  return { isShort: columns < 120, showGrid: columns >= 80 }
+}
+
 async function drawBand($: EngineInterface, e: RenderInput<'AbovePrompt'>) {
   const elements = $.ui.resolve(e)
   const { Box, Text, Button } = elements
@@ -309,16 +319,21 @@ async function drawBand($: EngineInterface, e: RenderInput<'AbovePrompt'>) {
   const plan = await read($, limits)
   const five = plan.find(l => l.kind === 'five_hour')
   const week = plan.find(l => l.kind === 'seven_day')
-  // One of six equal columns: label then value, so both rows line up.
+  // The band fits the space it has: long labels when wide, short ones when
+  // narrower, and no grid when narrow, so nothing wraps or scatters.
+  const fit = bandLayout(e.props.bodyColumns)
+  const L = fit.isShort ? SHORT_LABELS : LONG_LABELS
+  // One of six equal columns: label then value, so both rows line up. Neither
+  // text wraps: a value that can't fit is cut with an ellipsis instead.
   const cell = (label: string, value: string) => (
     <Box key={`band-${label}`} width="33%" flexDirection="row" gap="xs">
-      <Text size="footnote" dimColor>{label}</Text>
-      <Text size="footnote" weight="semibold" tabular>{value}</Text>
+      <Text size="footnote" dimColor wrap="truncate-end">{label}</Text>
+      <Text size="footnote" weight="semibold" tabular wrap="truncate-end">{value}</Text>
     </Box>
   )
   return (
     <Box flexDirection="row" width="100%" alignItems="center" gap="sm">
-      {Svg && (
+      {Svg && fit.showGrid && (
         <Svg
           source={heatmapSvg(s.perDayMsgs, 26, 6, true, s.perDayTokens)}
           alt={`Activity over the last 26 weeks: ${s.activeDays} active days`}
@@ -329,14 +344,14 @@ async function drawBand($: EngineInterface, e: RenderInput<'AbovePrompt'>) {
       )}
       <Box flexDirection="column" flexGrow={1} gap="xs">
         <Box flexDirection="row" width="100%">
-          {cell('Tokens', fmtNum(s.tokens.total))}
-          {cell('5-hour limit', five ? `${Math.round(five.percentUsed)}%` : '-')}
-          {cell('Weekly, all models', week ? `${Math.round(week.percentUsed)}%` : '-')}
+          {cell(L.tokens, fmtNum(s.tokens.total))}
+          {cell(L.five, five ? `${Math.round(five.percentUsed)}%` : '-')}
+          {cell(L.week, week ? `${Math.round(week.percentUsed)}%` : '-')}
         </Box>
         <Box flexDirection="row" width="100%">
-          {cell('Streak', `${s.currentStreak}d`)}
-          {cell('Peak hour', fmtHour(s.peakHour))}
-          {cell('Favorite', fmtModel(s.favoriteModel))}
+          {cell(L.streak, `${s.currentStreak}d`)}
+          {cell(L.peak, fmtHour(s.peakHour))}
+          {cell(L.favorite, fmtModel(s.favoriteModel))}
         </Box>
       </Box>
       <Box alignSelf="flex-start" flexDirection="column" alignItems="flex-end" gap="sm">
