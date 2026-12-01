@@ -1,0 +1,13 @@
+{
+  "name": "usage-band",
+  "owner": {
+    "name": "rasu1654"
+  },
+  "plugins": [
+    {
+      "name": "usage-band",
+      "source": "./"
+    }
+  ],
+  "description": "Usage band for Claude Code: your activity grid, tokens, streak and plan limits above the message box"
+}

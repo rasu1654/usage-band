@@ -1,0 +1,11 @@
+{
+  "name": "usage-band",
+  "version": "0.1.0",
+  "description": "A slim band above the message box with your Claude Code activity grid, tokens, streak and plan limits",
+  "types": "./types/index.d.ts",
+  "author": {
+    "name": "rasu1654"
+  },
+  "license": "MIT",
+  "homepage": "https://github.com/rasu1654/usage-band"
+}
