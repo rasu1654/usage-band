@@ -43,6 +43,25 @@ Answer `y` to add the marketplace, then pick a scope. The band appears in each s
 - Claude Code with mod (hooks module) support.
 - [Node.js](https://nodejs.org) on your PATH. The band runs a small Node script to count your usage.
 
+## What runs and why
+
+The band runs **one program: Node.js**, as `node <plugin folder>/scripts/count.mjs`. Nothing else is started, and no package is installed or downloaded.
+
+- **Why Node:** a mod can't read thousands of log files quickly by itself. The script does the counting and prints one small summary back to the band.
+- **When it runs:** when a session starts, after Claude's replies (at most once a minute), every 10 minutes while a session is open, and when you press **↻**.
+- **What it sends:** nothing, anywhere. It makes no network requests. Its only output is the summary it prints to the band and the cache file described below.
+
+What the band hooks in Claude Code, and why:
+
+| Hook | What it does |
+|---|---|
+| Session start | Loads the last counts, starts a count, sets the 10-minute refresh. |
+| `/usage-band` command | Shows the band again and opens the full card in a panel. |
+| Turn complete | Recounts after Claude replies (at most once a minute). It doesn't read or change the reply. |
+| Session measure | Reads the 5-hour and weekly plan-limit percentages Claude Code already reports. |
+| Drawing above the message box | Draws the band. It doesn't change anything else on screen. |
+| Messages from its own fold line | The fold animation tells the band when it has finished. |
+
 ## Privacy
 
 Everything stays on your computer. Nothing is sent anywhere: the band makes no network requests.
