@@ -38,6 +38,17 @@ In the Claude desktop app, where `/plugin` does not run: click **+** next to the
 
 Answer `y` to add the marketplace, then pick a scope. The band appears in each session after that.
 
+## Turn it off for a while
+
+- **For this session only:** click **Close**. The band folds into a small ⁘ icon; click the icon to bring it back. The next session shows the band again.
+- **For a while, in every session:** disable the plugin. It stays installed, and your counts are kept.
+  - In a Claude Code terminal session: `/plugin disable usage-band`
+  - From a shell: `claude plugin disable usage-band`
+  - In the Claude desktop app: click **+** next to the prompt box, then **Plugins**, and switch usage-band off.
+
+  To turn it back on: `/plugin enable usage-band` or `claude plugin enable usage-band`.
+- **For good:** `claude plugin uninstall usage-band`. To leave nothing behind, also delete `~/.claude/usage-band-cache.json`.
+
 ## Requirements
 
 - Claude Code with mod (hooks module) support.
