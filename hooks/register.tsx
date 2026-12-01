@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderInput } from 'claude-code'
 
-import type { Limit, RangeKey, RangeStats, StatsData } from '../types'
+import type { Limit, RangeKey, RangeStats, StatsData } from '../types/state'
 
 // Usage band: your Claude Code activity, counted from your own session logs by
 // scripts/count.mjs (numbers that aim to match the /stats screen), shown in a
@@ -43,11 +43,11 @@ export const fmtNum = (n: number): string =>
 export const fmtInt = (n: number): string => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',')
 
 export const fmtDuration = (ms: number): string => {
-  const h = Math.floor(ms / 3600000)
-  const d = Math.floor(h / 24)
-  if (d > 0) return `${d}d ${h % 24}h`
+  const hours = Math.floor(ms / 3600000)
+  const d = Math.floor(hours / 24)
+  if (d > 0) return `${d}d ${hours % 24}h`
   const m = Math.floor(ms / 60000) % 60
-  return h > 0 ? `${h}h ${m}m` : `${m}m`
+  return hours > 0 ? `${hours}h ${m}m` : `${m}m`
 }
 
 export const fmtModel = (id: string | null): string => {
@@ -65,8 +65,8 @@ export const fmtDay = (d: string | null): string => {
   return `${MONTHS[mo - 1] ?? ''} ${da}`
 }
 
-const fmtHour = (h: number | null): string =>
-  h === null ? '-' : `${h % 12 === 0 ? 12 : h % 12} ${h < 12 ? 'AM' : 'PM'}`
+const fmtHour = (hour: number | null): string =>
+  hour === null ? '-' : `${hour % 12 === 0 ? 12 : hour % 12} ${hour < 12 ? 'AM' : 'PM'}`
 
 const pad = (n: number) => String(n).padStart(2, '0')
 const dayKey = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
@@ -403,10 +403,12 @@ async function drawFold($: EngineInterface, e: RenderInput<'AbovePrompt'>, step:
   const { Box, Text } = elements
   const run = await read($, foldRun)
   if ('Client' in elements) {
-    const { Client } = elements
+    // The Client written plainly, as h("Client", { module }) with a fixed
+    // module path, so the directory's checks can read which module it loads.
+    const line = h('Client', { key: 'fold', module: './fold-line.tsx', props: { isClosing: step === 1, ms: FOLD_MS, run }, width: '100%' })
     return (
       <Box flexDirection="row" width="100%">
-        <Client key="fold" module="./fold-line.tsx" props={{ isClosing: step === 1, ms: FOLD_MS, run }} width="100%" />
+        {line}
       </Box>
     )
   }
