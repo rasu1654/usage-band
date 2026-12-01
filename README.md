@@ -12,7 +12,7 @@ A slim band above the message box that shows your Claude Code activity at a glan
 |---|---|
 | A grid of the last 26 weeks, one square per day, shaded by how many messages you sent. Hover a square to see the date, messages and tokens for that day. | **Tokens** used all time · **5-hour limit** % · **Weekly, all models** % <br> **Streak** · **Peak hour** · **Favorite** model |
 
-Click **Close** and the band folds into a blue line that shrinks away. A small blue ⁘ icon stays at the right, above the message box; click it and the line grows back into the band. Click **↻** under Close to recount right away; the band also refreshes by itself after your replies and every 10 minutes.
+Click **Close** and the band folds into a blue line that shrinks away. A small blue ⁘ icon stays at the right, above the message box; click it and the line grows back into the band. Click **↻** under Close to recount right away. If the band's files were updated since the session started (say, after `claude plugin update`), ↻ also reloads the plugins so the session you're working in picks up the new version, with no new session needed. The band also refreshes its numbers by itself after your replies and every 10 minutes.
 
 Type `/usage-band` to open the full stats card in a panel, with every number and a per-model breakdown:
 
@@ -55,7 +55,7 @@ What the band hooks in Claude Code, and why:
 
 | Hook | What it does |
 |---|---|
-| Session start | Loads the last counts, starts a count, sets the 10-minute refresh. |
+| Session start | Loads the last counts, starts a count, sets the 10-minute refresh, and notes the band's file times so ↻ can spot an update. |
 | `/usage-band` command | Shows the band again and opens the full card in a panel. |
 | Turn complete | Recounts after Claude replies (at most once a minute). It doesn't read or change the reply. |
 | Session measure | Reads the 5-hour and weekly plan-limit percentages Claude Code already reports. |
