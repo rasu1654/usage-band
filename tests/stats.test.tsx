@@ -61,7 +61,7 @@ const BAND = {
   plugin: 'usage-band',
   component: 'AbovePrompt',
   requestId: 'band',
-  props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 12, bodyColumns: 100, scroll: { offset: 0, bodyRows: 11 }, view: {} },
+  props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 12, bodyColumns: 140, scroll: { offset: 0, bodyRows: 11 }, view: {} },
 } as const
 
 test('the band above the message box shows the grid and key numbers', async ($, on) => {
@@ -148,6 +148,19 @@ test('a second fold plays from the start, not from the finished first', async ($
   await ui.advance(0)
   expect((await len()) > 90).toBe(true)
   await ui.unmount()
+})
+
+test('a narrow band uses short labels and drops the grid instead of wrapping', async ($, on) => {
+  on('state.get', (_, e) => (e.key === 'data' ? { value: { value: DATA, version: 1 } } : { value: { value: undefined, version: 0 } }))
+  const narrow = await $.ui.mount({ ...BAND, props: { ...BAND.props, bodyColumns: 60 }, surface: 'desktop' })
+  expect((await narrow.find({ type: 'Text', text: /^5h$/ }))?.text).toBe('5h')
+  expect(await narrow.find({ type: 'Text', text: /^5-hour limit$/ })).toBe(undefined)
+  expect(await narrow.find({ type: 'Svg' })).toBe(undefined)
+  await narrow.unmount()
+  const medium = await $.ui.mount({ ...BAND, props: { ...BAND.props, bodyColumns: 100 }, surface: 'desktop' })
+  expect((await medium.find({ type: 'Text', text: /^Week$/ }))?.text).toBe('Week')
+  expect((await medium.find({ type: 'Svg' })) !== undefined).toBe(true)
+  await medium.unmount()
 })
 
 test('with nothing counted yet it says so', async ($, on) => {
