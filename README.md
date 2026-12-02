@@ -10,7 +10,7 @@ A slim band above the message box that shows your Claude Code activity at a glan
 
 | Left | Right |
 |---|---|
-| A grid of the last 26 weeks, one square per day, shaded by how many messages you sent. Hover a square to see the date, messages and tokens for that day. | **Tokens** used all time · **5-hour limit** % · **Weekly, all models** % <br> **Streak** · **Peak hour** · **Favorite** model |
+| A grid of the last 26 weeks, one square per day: the more tokens you used that day compared with your usual day, the darker its blue. Hover a square to see the date, messages and tokens for that day. | **Tokens** used all time · **5-hour limit** % · **Weekly, all models** % <br> **Streak** · **Peak hour** · **Favorite** model |
 
 Click **Close** and the band folds into a blue line that shrinks away. A small blue ⁘ icon stays at the right, above the message box; click it and the line grows back into the band. Click **↻** under Close to recount right away. If the band's files were updated since the session started (say, after `claude plugin update`), ↻ also reloads the plugins so the session you're working in picks up the new version, with no new session needed. The band also refreshes its numbers by itself after your replies and every 10 minutes.
 
@@ -80,7 +80,7 @@ Everything stays on your computer. Nothing is sent anywhere: the band makes no n
 - **What it reads:** your own Claude Code session logs in `~/.claude/projects` (or `$CLAUDE_CONFIG_DIR/projects` if you moved your Claude folder).
 - **What it keeps:** only counts, never what you or Claude wrote. For each reply: its time, the model's name, the token numbers and the message's id. For each log file: its path, size and last-change time, so later counts skip files that haven't changed. These go into one cache file, `~/.claude/usage-band-cache.json`. File paths include your project folder names, so the cache stays on your computer and is never shared. Delete it any time; the band rebuilds it.
 - **What runs:** one small Node script, `scripts/count.mjs`, started by the band on your computer. It reads the files above and writes only that cache file.
-- **Plan limits:** the 5-hour and weekly percentages come from what Claude Code already reports after each reply.
+- **Plan limits:** the 5-hour and weekly percentages come from what Claude Code already reports. The band checks them every minute, picks up newer numbers from your other sessions, and shows 0% once a window has reset.
 
 The first count of a large history takes a few seconds. After that only changed files are read again.
 
