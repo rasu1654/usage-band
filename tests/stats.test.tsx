@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { countError, fmtDay, fmtDuration, fmtModel, fmtNum, heatmapSvg } from '../hooks/register'
+import { countError, currentPercent, dayLevels, fmtDay, fmtDuration, fmtModel, fmtNum, heatmapSvg } from '../hooks/register'
 
 const PANE = {
   plugin: 'usage-band',
@@ -194,4 +194,27 @@ test('with nothing counted yet it says so', async ($, on) => {
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect((await ui.find({ type: 'Text' }))?.text).toBe('Loading your stats…')
   await ui.unmount()
+})
+
+test('a plan window whose reset time has passed shows 0%, not its old number', () => {
+  const now = 1_800_000_000_000
+  const past = String(now / 1000 - 60)
+  const future = String(now / 1000 + 3600)
+  expect(currentPercent({ kind: 'five_hour', percentUsed: 91, resetsAt: past }, now)).toBe(0)
+  expect(currentPercent({ kind: 'five_hour', percentUsed: 5, resetsAt: future }, now)).toBe(5)
+  expect(currentPercent({ kind: 'seven_day', percentUsed: 59 }, now)).toBe(59)
+})
+
+test('days that used more tokens than usual are darker', () => {
+  const msgs = { '2026-11-01': 50, '2026-11-02': 50, '2026-11-03': 50, '2026-11-04': 50 }
+  const tokens = { '2026-11-01': 1_000, '2026-11-02': 20_000, '2026-11-03': 300_000, '2026-11-04': 4_000_000 }
+  const level = dayLevels(msgs, tokens)
+  // Same messages every day, so only tokens can tell them apart.
+  expect([level('2026-11-01'), level('2026-11-02'), level('2026-11-03'), level('2026-11-04')]).toEqual([1, 2, 3, 4])
+  expect(level('2026-11-05')).toBe(0)
+})
+
+test('without token counts the shading falls back to messages', () => {
+  const level = dayLevels({ '2026-11-01': 1, '2026-11-02': 9 })
+  expect(level('2026-11-02')).toBeGreaterThan(level('2026-11-01'))
 })
