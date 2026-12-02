@@ -26,6 +26,7 @@ const FOLD_GRACE_MS = 1500
 // kept in the store so a new session shows them before its first reply.
 const limits = atom({ plugin: 'usage-band', key: 'limits' } as const, [] as Limit[])
 const LIMITS_KEY = 'last-limits'
+const LIMITS_EVERY_MS = 60_000
 
 const RANGES: { key: RangeKey; label: string }[] = [
   { key: 'all', label: 'All time' },
@@ -35,7 +36,8 @@ const RANGES: { key: RangeKey; label: string }[] = [
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 // Level 0 (no messages) is a mid grey drawn at 25% so it reads on light and dark.
-const SHADES = ['#808080', '#1e4f9c', '#2f6fd1', '#5b93f0', '#a9c8fa']
+// Empty day, then light to dark: the more tokens a day used, the darker its blue.
+const SHADES = ['#808080', '#a9c8fa', '#5b93f0', '#2f6fd1', '#1e4f9c']
 
 export const fmtNum = (n: number): string =>
   n >= 1e9 ? `${(n / 1e9).toFixed(1)}B` : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n)
@@ -71,13 +73,25 @@ const fmtHour = (hour: number | null): string =>
 const pad = (n: number) => String(n).padStart(2, '0')
 const dayKey = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 
-// GitHub-style grid of the last 26 weeks, shaded by messages per day in four
-// steps set by the quartiles (p25 / p50 / p75) of the days with any messages.
-export function heatmapSvg(perDay: Record<string, number>, weeks = 26, cell = 13, isBare = false, perDayTokens: Record<string, number> = {}): string {
+// How dark a day is, 0 (no use) to 4 (darkest), from how many tokens it used
+// against your own usual day: the quartiles (p25 / p50 / p75) of your active
+// days. A day above your usual three in four is darkest. Days without token
+// counts fall back to messages, measured the same way.
+export function dayLevels(perDayMsgs: Record<string, number>, perDayTokens: Record<string, number> = {}): (day: string) => number {
+  const hasTokens = Object.values(perDayTokens).some(n => n > 0)
+  const perDay = hasTokens ? perDayTokens : perDayMsgs
   const counts = Object.values(perDay).filter(n => n > 0).sort((a, b) => a - b)
   const q = (p: number) => counts[Math.floor(counts.length * p)] ?? 0
   const [p25, p50, p75] = [q(0.25), q(0.5), q(0.75)]
-  const level = (n: number) => (n === 0 || counts.length === 0 ? 0 : n >= p75 ? 4 : n >= p50 ? 3 : n >= p25 ? 2 : 1)
+  return day => {
+    const n = perDay[day] ?? 0
+    return n <= 0 || counts.length === 0 ? 0 : n >= p75 ? 4 : n >= p50 ? 3 : n >= p25 ? 2 : 1
+  }
+}
+
+// GitHub-style grid of the last 26 weeks; see dayLevels for the shading.
+export function heatmapSvg(perDay: Record<string, number>, weeks = 26, cell = 13, isBare = false, perDayTokens: Record<string, number> = {}): string {
+  const levelOf = dayLevels(perDay, perDayTokens)
   const gap = cell >= 12 ? 3 : cell >= 7 ? 2 : 1, left = isBare ? 0 : 30, top = isBare ? 0 : 16
   const today = new Date()
   today.setHours(0, 0, 0, 0)
@@ -95,7 +109,7 @@ export function heatmapSvg(perDay: Record<string, number>, weeks = 26, cell = 13
       }
       const k = dayKey(d)
       const n = perDay[k] ?? 0
-      parts.push(`<rect x="${left + w * (cell + gap)}" y="${top + r * (cell + gap)}" width="${cell}" height="${cell}" rx="2" fill="${SHADES[level(n)]}"${level(n) === 0 ? ' fill-opacity="0.25"' : ''}><title>${DAYS[d.getDay()]} ${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}: ${fmtInt(n)} ${n === 1 ? 'message' : 'messages'}, ${fmtNum(perDayTokens[k] ?? 0)} tokens</title></rect>`)
+      parts.push(`<rect x="${left + w * (cell + gap)}" y="${top + r * (cell + gap)}" width="${cell}" height="${cell}" rx="2" fill="${SHADES[levelOf(k)]}"${levelOf(k) === 0 ? ' fill-opacity="0.25"' : ''}><title>${DAYS[d.getDay()]} ${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}: ${fmtInt(n)} ${n === 1 ? 'message' : 'messages'}, ${fmtNum(perDayTokens[k] ?? 0)} tokens</title></rect>`)
       d.setDate(d.getDate() + 1)
     }
   }
@@ -162,7 +176,7 @@ async function refreshOrReload($: EngineInterface): Promise<void> {
       // A host that can't reload: fall back to counting again.
     }
   }
-  await refresh($)
+  await Promise.all([refresh($), syncLimits($)])
 }
 
 // Sets the band's status line; never throws, so a failed write can't break a count.
@@ -388,8 +402,8 @@ async function drawBand($: EngineInterface, e: RenderInput<'AbovePrompt'>) {
       <Box flexDirection="column" flexGrow={1} gap="xs">
         <Box flexDirection="row" width="100%">
           {cell(L.tokens, fmtNum(s.tokens.total))}
-          {cell(L.five, five ? `${Math.round(five.percentUsed)}%` : '-')}
-          {cell(L.week, week ? `${Math.round(week.percentUsed)}%` : '-')}
+          {cell(L.five, five ? `${Math.round(currentPercent(five))}%` : '-')}
+          {cell(L.week, week ? `${Math.round(currentPercent(week))}%` : '-')}
         </Box>
         <Box flexDirection="row" width="100%">
           {cell(L.streak, `${s.currentStreak}d`)}
@@ -411,11 +425,46 @@ async function drawBand($: EngineInterface, e: RenderInput<'AbovePrompt'>) {
   )
 }
 
+// resetsAt is unix epoch seconds; a window whose reset time has passed is
+// empty again, so it shows 0% instead of the last number it was seen at.
+function resetMs(l: Limit): number | undefined {
+  const n = Number(l.resetsAt)
+  return Number.isFinite(n) && n > 0 ? n * 1000 : undefined
+}
+export function currentPercent(l: Limit, now = Date.now()): number {
+  const at = resetMs(l)
+  return at !== undefined && at <= now ? 0 : l.percentUsed
+}
+
+type SavedLimits = { savedAt: number; list: Limit[] }
+
 async function saveLimits($: EngineInterface, list: readonly Limit[]): Promise<void> {
   const kept = list.filter(l => l.kind === 'five_hour' || l.kind === 'seven_day').map(l => ({ kind: l.kind, percentUsed: l.percentUsed, resetsAt: l.resetsAt }))
   if (kept.length === 0) return
   await update($, limits, () => kept)
-  await $.store.set(LIMITS_KEY, kept)
+  await $.store.set(LIMITS_KEY, { savedAt: Date.now(), list: kept } satisfies SavedLimits)
+}
+
+// The numbers any session saved most recently (sessions share the store), so
+// a quiet session picks up what a busy one just learned.
+async function loadLimits($: EngineInterface): Promise<void> {
+  const saved = (await $.store.get(LIMITS_KEY)) as SavedLimits | Limit[] | undefined
+  const list = Array.isArray(saved) ? saved : saved && Array.isArray(saved.list) ? saved.list : undefined
+  if (list && list.length > 0) await update($, limits, () => list)
+}
+
+// Ask the app for the latest plan windows; fall back to the shared store.
+async function syncLimits($: EngineInterface): Promise<void> {
+  try {
+    const u = await $.session.usage()
+    if (u.rateLimits.length > 0) {
+      await saveLimits($, u.rateLimits)
+      return
+    }
+  } catch {
+    // No usage from the app right now; use what another session saved.
+  }
+  await loadLimits($)
 }
 
 export const fmtReset = (iso: string | undefined, now = new Date()): string => {
@@ -479,15 +528,17 @@ export const register: Register = on => {
     await $.command.register({ name: 'usage-band', description: 'Show the usage band again and open the full usage card' })
     const saved = (await $.store.get(STORE_KEY)) as StatsData | undefined
     if (saved && saved.all) await update($, data, () => saved)
-    const savedLimits = (await $.store.get(LIMITS_KEY)) as Limit[] | undefined
-    if (Array.isArray(savedLimits)) await update($, limits, () => savedLimits)
-    void $.session.usage().then(u => saveLimits($, u.rateLimits)).catch(() => undefined)
+    await loadLimits($)
+    void syncLimits($)
     // This desktop app draws no floating widgets (a widget request lands in the
     // right-hand dock), so no pane opens by itself; /usage-band shows the card.
     if ((await $.ui.panes()).some(p => p.id === PANE)) void $.ui.close({ id: PANE })
     loadedFingerprint = await codeFingerprint($)
     void refresh($)
     $.clock.every(REFRESH_EVERY_MS, () => void refreshSoon($))
+    // Limits are cheap to read: check every minute, so a reset or another
+    // session's newer numbers show up without a reply here.
+    $.clock.every(LIMITS_EVERY_MS, () => void syncLimits($))
     return started
   })
 
