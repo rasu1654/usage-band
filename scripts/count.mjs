@@ -7,6 +7,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
+import process from 'node:process'
 
 // The Claude folder: CLAUDE_CONFIG_DIR when the person moved it, else ~/.claude.
 const BASE = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude')
@@ -134,8 +135,10 @@ function summarize(sinceMs) {
     run = i > 0 && Math.round((Date.parse(days[i]) - Date.parse(days[i - 1])) / 86400000) === 1 ? run + 1 : 1
     longest = Math.max(longest, run)
   }
+  // Step back one calendar day at a time (not 24 hours, which can skip a day
+  // across a daylight-saving change).
   let current = 0
-  for (let ms = now; perDayMsgs[dayOf(ms)]; ms -= 86400000) current++
+  for (const d = new Date(now); perDayMsgs[dayOf(d.getTime())]; d.setDate(d.getDate() - 1)) current++
   const spanDays = days.length ? Math.round((Date.parse(days[days.length - 1]) - Date.parse(days[0])) / 86400000) + 1 : 0
   const mostActive = Object.entries(perDayMsgs).sort((a, b) => b[1] - a[1])[0]
   const models = Object.entries(perModel).sort((a, b) => b[1] - a[1]).map(([name, tokens]) => ({ name, tokens }))
