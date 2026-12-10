@@ -27,6 +27,11 @@ const FOLD_GRACE_MS = 1500
 const limits = atom({ plugin: 'usage-band', key: 'limits' } as const, [] as Limit[])
 const LIMITS_KEY = 'last-limits'
 const LIMITS_EVERY_MS = 60_000
+// Warnings before a limit: the plugin's options `warnings` and `warn_at`, read
+// in register. Which thresholds were already raised in which window is kept
+// in the store, shared by all sessions, so each is raised once per window.
+let warn: WarnSettings = { isOn: true, warnAt: 80 }
+const WARNED_KEY = 'warned'
 
 const RANGES: { key: RangeKey; label: string }[] = [
   { key: 'all', label: 'All time' },
@@ -37,7 +42,10 @@ const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 // Level 0 (no messages) is a mid grey drawn at 25% so it reads on light and dark.
 // Empty day, then light to dark: the more tokens a day used, the darker its blue.
-const SHADES = ['#808080', '#a9c8fa', '#5b93f0', '#2f6fd1', '#1e4f9c']
+// The grid's blues, from the lightest day to the heaviest; a day without use is
+// a faint grey.
+const RAMP = ['#a9c8fa', '#5b93f0', '#1e4f9c']
+const EMPTY = '#808080'
 
 export const fmtNum = (n: number): string =>
   n >= 1e9 ? `${(n / 1e9).toFixed(1)}B` : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n)
@@ -73,30 +81,47 @@ const fmtHour = (hour: number | null): string =>
 const pad = (n: number) => String(n).padStart(2, '0')
 const dayKey = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 
-// How dark a day is, 0 (no use) to 4 (darkest), from how many tokens it used
-// against your own usual day: the quartiles (p25 / p50 / p75) of your active
-// days. A day above your usual three in four is darkest. Days without token
-// counts fall back to messages, measured the same way.
-export function dayLevels(perDayMsgs: Record<string, number>, perDayTokens: Record<string, number> = {}): (day: string) => number {
+// How dark a day is: 0 for the lightest blue up to 1 for the darkest, or
+// undefined for a day without use. Each day is measured on its own: its tokens
+// against the heaviest day in view, so the heaviest day is always the darkest
+// and the quieter a day, the lighter it is. A square-root scale keeps ordinary
+// days visible next to a very heavy one. Without token counts, messages are
+// measured the same way. `inView` limits the heaviest day to the days drawn.
+export function dayShades(perDayMsgs: Record<string, number>, perDayTokens: Record<string, number> = {}, inView?: string[]): (day: string) => number | undefined {
   const hasTokens = Object.values(perDayTokens).some(n => n > 0)
   const perDay = hasTokens ? perDayTokens : perDayMsgs
-  const counts = Object.values(perDay).filter(n => n > 0).sort((a, b) => a - b)
-  const q = (p: number) => counts[Math.floor(counts.length * p)] ?? 0
-  const [p25, p50, p75] = [q(0.25), q(0.5), q(0.75)]
+  const keys = inView ?? Object.keys(perDay)
+  const max = Math.max(0, ...keys.map(k => perDay[k] ?? 0))
   return day => {
     const n = perDay[day] ?? 0
-    return n <= 0 || counts.length === 0 ? 0 : n >= p75 ? 4 : n >= p50 ? 3 : n >= p25 ? 2 : 1
+    if (n > 0 && max > 0) return Math.sqrt(n / max)
+    // A day with messages but no token count still shows as used, at the lightest.
+    return (perDayMsgs[day] ?? 0) > 0 ? 0 : undefined
   }
 }
 
-// GitHub-style grid of the last 26 weeks; see dayLevels for the shading.
+// The blue for a shade from dayShades: light at 0, through the middle blue, to
+// dark at 1.
+export function shadeColor(t: number | undefined): string {
+  if (t === undefined) return EMPTY
+  const x = Math.min(1, Math.max(0, t)) * (RAMP.length - 1)
+  const i = Math.min(RAMP.length - 2, Math.floor(x))
+  const f = x - i
+  const rgb = (h: string) => [1, 3, 5].map(o => parseInt(h.slice(o, o + 2), 16))
+  const [a, b] = [rgb(RAMP[i]!), rgb(RAMP[i + 1]!)]
+  return '#' + a.map((v, n) => Math.round(v + (b[n]! - v) * f).toString(16).padStart(2, '0')).join('')
+}
+
+// GitHub-style grid of the last 26 weeks; see dayShades for the shading.
 export function heatmapSvg(perDay: Record<string, number>, weeks = 26, cell = 13, isBare = false, perDayTokens: Record<string, number> = {}): string {
-  const levelOf = dayLevels(perDay, perDayTokens)
   const gap = cell >= 12 ? 3 : cell >= 7 ? 2 : 1, left = isBare ? 0 : 30, top = isBare ? 0 : 16
   const today = new Date()
   today.setHours(0, 0, 0, 0)
   const start = new Date(today)
   start.setDate(today.getDate() - today.getDay() - (weeks - 1) * 7)
+  const inView: string[] = []
+  for (const d = new Date(start); d <= today; d.setDate(d.getDate() + 1)) inView.push(dayKey(d))
+  const shadeOf = dayShades(perDay, perDayTokens, inView)
   const parts: string[] = []
   let lastMonth = -1
   const d = new Date(start)
@@ -109,7 +134,7 @@ export function heatmapSvg(perDay: Record<string, number>, weeks = 26, cell = 13
       }
       const k = dayKey(d)
       const n = perDay[k] ?? 0
-      parts.push(`<rect x="${left + w * (cell + gap)}" y="${top + r * (cell + gap)}" width="${cell}" height="${cell}" rx="2" fill="${SHADES[levelOf(k)]}"${levelOf(k) === 0 ? ' fill-opacity="0.25"' : ''}><title>${DAYS[d.getDay()]} ${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}: ${fmtInt(n)} ${n === 1 ? 'message' : 'messages'}, ${fmtNum(perDayTokens[k] ?? 0)} tokens</title></rect>`)
+      parts.push(`<rect x="${left + w * (cell + gap)}" y="${top + r * (cell + gap)}" width="${cell}" height="${cell}" rx="2" fill="${shadeColor(shadeOf(k))}"${shadeOf(k) === undefined ? ' fill-opacity="0.25"' : ''}><title>${DAYS[d.getDay()]} ${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}: ${fmtInt(n)} ${n === 1 ? 'message' : 'messages'}, ${fmtNum(perDayTokens[k] ?? 0)} tokens</title></rect>`)
       d.setDate(d.getDate() + 1)
     }
   }
@@ -135,11 +160,14 @@ async function refreshSoon($: EngineInterface): Promise<void> {
   await refresh($)
 }
 
+// Whether an error says the program itself couldn't be started (not installed).
+const isMissing = (text: string) => /ENOENT|not found|not recognized|cannot start|spawn/i.test(text)
+
 // A short message for a failed count, with no file paths from the error.
 export function countError(err: unknown): string {
   const text = String(err)
-  if (/ENOENT|not found|not recognized|cannot start|spawn/i.test(text)) {
-    return "Couldn't count: Node.js wasn't found. Install it from nodejs.org, then press ↻."
+  if (isMissing(text)) {
+    return "Couldn't count: no Node.js, Bun or Deno found. Install Node.js from nodejs.org, then press ↻."
   }
   if (/timed? ?out/i.test(text)) return "Couldn't count: it took too long. Press ↻ to try again."
   return "Couldn't count your usage. Press ↻ to try again."
@@ -188,13 +216,42 @@ async function setStatus($: EngineInterface, text: () => string): Promise<void> 
   }
 }
 
+// The ways to run the counter, in order: Node.js where it's installed, else Bun
+// or Deno, which run the same script. Claude Code itself can't run it, so a
+// machine needs one of the three.
+export const counterCommands = (script: string): string[][] => [
+  ['node', script],
+  ['bun', script],
+  ['deno', 'run', '--allow-read', '--allow-write', '--allow-env', '--allow-sys', script],
+]
+
+// Runs the counter with the first runtime that's installed. A runtime that is
+// missing is skipped; any other failure is the counter's own and is reported.
+async function runCounter($: EngineInterface, script: string) {
+  let missing: unknown = new Error('not found')
+  for (const argv of counterCommands(script)) {
+    try {
+      const r = await $.process.run(argv, { timeoutMs: 600000 })
+      if (r.exitCode === 127 || (r.exitCode !== 0 && isMissing(r.stderr) && !r.stdout)) {
+        missing = new Error(r.stderr || 'not found')
+        continue
+      }
+      return r
+    } catch (err) {
+      if (!isMissing(String(err))) throw err
+      missing = err
+    }
+  }
+  throw missing
+}
+
 function refresh($: EngineInterface): Promise<void> {
   if (running) return running
   running = (async () => {
     try {
       await setStatus($, () => 'Counting…')
       const script = `${$.plugin.root}/scripts/count.mjs`
-      const r = await $.process.run(['node', script], { timeoutMs: 600000 })
+      const r = await runCounter($, script)
       if (r.exitCode !== 0) throw new Error(r.stderr.slice(0, 200) || `exit ${r.exitCode}`)
       const fresh = JSON.parse(r.stdout) as StatsData
       await update($, data, () => fresh)
@@ -245,6 +302,43 @@ async function drawCard($: EngineInterface, e: RenderInput<'Pane'>) {
     <Button key={key} label={isOn ? `● ${label}` : label} onPress={press} />
   )
   const pct = (n: number) => (s.tokens.total ? (n / s.tokens.total) * 100 : 0)
+  // Plan limits: each window's percent and when its new limit comes, amber or
+  // red near the limit, with the warning spelled out.
+  const plan = await read($, limits)
+  const warnings = limitWarnings(plan, warn)
+  const windows = (['five_hour', 'seven_day'] as const).flatMap(kind => {
+    const l = plan.find(p => p.kind === kind)
+    return l ? [{ l, label: kind === 'five_hour' ? '5-hour limit' : 'Weekly, all models' }] : []
+  })
+  const limitsBlock = windows.length > 0 && (
+    <Box key="card-limits" flexDirection="column" borderStyle="single" borderColor={LINE} paddingX={1}>
+      {windows.flatMap(({ l, label }) => {
+        // Each limit, then its reset time on a line of its own, both in the
+        // card's label → value style.
+        const reset = resetCell(l, false)
+        const color = warnColor(warnings.find(w => w.kind === l.kind)?.level)
+        return [
+          <Box key={`limit-${l.kind}`} flexDirection="row" justifyContent="space-between" paddingY={0.25}>
+            <Text dimColor>{label}</Text>
+            <Text tabular color={color} weight={color ? 'semibold' : 'regular'}>{`${Math.round(currentPercent(l))}%`}</Text>
+          </Box>,
+          ...(reset ? [
+            <Box key={`reset-${l.kind}`} flexDirection="row" justifyContent="space-between" paddingY={0.25}>
+              <Text dimColor>{`${reset.label}`}</Text>
+              <Text tabular>{reset.value}</Text>
+            </Box>,
+          ] : []),
+        ]
+      })}
+      {warnings.map(w => (
+        <Box key={`warning-${w.kind}`} flexDirection="row" gap="xs" paddingY={0.25}>
+          <Text size="footnote" color={warnColor(w.level)}>●</Text>
+          <Text size="footnote" dimColor>{`${w.name} limit`}</Text>
+          <Text size="footnote" weight="semibold">{w.level === 'urgent' ? 'almost at limit' : 'close to limit'}</Text>
+        </Box>
+      ))}
+    </Box>
+  )
 
   // The pinned widget: a glance that stays put while the chat scrolls.
   if (e.component === 'Pane' && e.props.placement === 'widget') {
@@ -276,6 +370,7 @@ async function drawCard($: EngineInterface, e: RenderInput<'Pane'>) {
 
       {view === 'overview' ? (
         <Box flexDirection="column" gap="sm">
+          {limitsBlock}
           <Box flexDirection="row" flexWrap="wrap" gap="xs">
             {tile('Sessions', fmtInt(s.sessions))}
             {tile('Messages', fmtInt(s.messages))}
@@ -329,15 +424,17 @@ async function drawCard($: EngineInterface, e: RenderInput<'Pane'>) {
   )
 }
 
-// The band once closed: a small square of four blue dots at the far right that reopens it.
-function drawIcon($: EngineInterface, e: RenderInput<'AbovePrompt'>) {
+// The band once closed: a small square of four blue dots at the far right that
+// reopens it; amber or red instead of blue while a limit is near.
+async function drawIcon($: EngineInterface, e: RenderInput<'AbovePrompt'>) {
   const { Box, Button, Text } = $.ui.resolve(e)
+  const near = limitWarnings(await read($, limits), warn)[0]
   return (
     <Box flexDirection="row" width="100%" justifyContent="flex-end">
       {/* ⁘ (four-dot punctuation): four dots in a diamond, one character, drawn
           at title size so the dots read clearly. */}
-      <Button key="band-open" label="Open usage band" plain onPress={() => openBand($)}>
-        <Text color="#5b93f0" size="title">⁘</Text>
+      <Button key="band-open" label={near ? `Open usage band: ${warnText(near)}` : 'Open usage band'} plain onPress={() => openBand($)}>
+        <Text color={warnColor(near?.level) ?? '#5b93f0'} size="title">⁘</Text>
       </Button>
     </Box>
   )
@@ -380,14 +477,29 @@ async function drawBand($: EngineInterface, e: RenderInput<'AbovePrompt'>) {
   // narrower, and no grid when narrow, so nothing wraps or scatters.
   const fit = bandLayout(e.props.bodyColumns)
   const L = fit.isShort ? SHORT_LABELS : LONG_LABELS
-  // One of six equal columns: label then value, so both rows line up. Neither
-  // text wraps: a value that can't fit is cut with an ellipsis instead.
-  const cell = (label: string, value: string) => (
-    <Box key={`band-${label}`} width="33%" flexDirection="row" gap="xs">
+  // Four equal columns, one topic each, two rows: activity, the 5-hour limit
+  // over its reset time, the weekly limit over its reset time, then peak hour
+  // over favorite model. Every cell is a dim label and a bold value, except
+  // the reset times, which are grey and regular so the numbers come first.
+  // The columns share the width equally with a gap between them, so both rows
+  // line up and no cell runs into the next. A value that can't fit is cut with
+  // an ellipsis instead of wrapping.
+  // Near a limit, only its percent takes the colour: amber, or red near 100%.
+  const warnings = limitWarnings(plan, warn)
+  const levelOf = (kind: string) => warnings.find(w => w.kind === kind)?.level
+  const cell = (key: string, label: string, value: string, opts: { color?: string; isQuiet?: boolean } = {}) => (
+    <Box key={`band-${key}`} width={0} flexGrow={1} flexDirection="row" gap="xs" alignItems="center">
       <Text size="footnote" dimColor wrap="truncate-end">{label}</Text>
-      <Text size="footnote" weight="semibold" tabular wrap="truncate-end">{value}</Text>
+      <Text size="footnote" weight={opts.isQuiet ? 'regular' : 'semibold'} dimColor={opts.isQuiet} tabular wrap="truncate-end" color={opts.color}>{value}</Text>
     </Box>
   )
+  const pctOf = (l: Limit | undefined) => (l ? `${Math.round(currentPercent(l))}%` : '-')
+  const limitCell = (key: string, label: string, l: Limit | undefined, kind: string) =>
+    cell(key, label, pctOf(l), { color: warnColor(levelOf(kind)) })
+  const resetOf = (key: string, l: Limit | undefined) => {
+    const r = l ? resetCell(l, fit.isShort) : undefined
+    return cell(key, r ? r.label : fit.isShort ? 'Reset' : 'Resets', r ? r.value : '-', { isQuiet: true })
+  }
   return (
     <Box flexDirection="row" width="100%" alignItems="center" gap="sm">
       {Svg && fit.showGrid && (
@@ -400,15 +512,17 @@ async function drawBand($: EngineInterface, e: RenderInput<'AbovePrompt'>) {
         />
       )}
       <Box flexDirection="column" flexGrow={1} gap="xs">
-        <Box flexDirection="row" width="100%">
-          {cell(L.tokens, fmtNum(s.tokens.total))}
-          {cell(L.five, five ? `${Math.round(currentPercent(five))}%` : '-')}
-          {cell(L.week, week ? `${Math.round(currentPercent(week))}%` : '-')}
+        <Box flexDirection="row" width="100%" columnGap="lg">
+          {cell('tokens', L.tokens, fmtNum(s.tokens.total))}
+          {limitCell('five', L.five, five, 'five_hour')}
+          {limitCell('week', L.week, week, 'seven_day')}
+          {cell('peak', L.peak, fmtHour(s.peakHour))}
         </Box>
-        <Box flexDirection="row" width="100%">
-          {cell(L.streak, `${s.currentStreak}d`)}
-          {cell(L.peak, fmtHour(s.peakHour))}
-          {cell(L.favorite, fmtModel(s.favoriteModel))}
+        <Box flexDirection="row" width="100%" columnGap="lg">
+          {cell('streak', L.streak, `${s.currentStreak}d`)}
+          {resetOf('five-reset', five)}
+          {resetOf('week-reset', week)}
+          {cell('favorite', L.favorite, fmtModel(s.favoriteModel))}
         </Box>
       </Box>
       <Box alignSelf="flex-start" flexDirection="column" alignItems="flex-end" gap="sm">
@@ -425,11 +539,15 @@ async function drawBand($: EngineInterface, e: RenderInput<'AbovePrompt'>) {
   )
 }
 
-// resetsAt is unix epoch seconds; a window whose reset time has passed is
-// empty again, so it shows 0% instead of the last number it was seen at.
-function resetMs(l: Limit): number | undefined {
+// resetsAt is an ISO 8601 time (older saves held unix epoch seconds); a window
+// whose reset time has passed is empty again, so it shows 0% instead of the
+// last number it was seen at.
+export function resetMs(l: Limit): number | undefined {
+  if (!l.resetsAt) return undefined
   const n = Number(l.resetsAt)
-  return Number.isFinite(n) && n > 0 ? n * 1000 : undefined
+  if (Number.isFinite(n)) return n > 0 ? n * 1000 : undefined
+  const ms = Date.parse(l.resetsAt)
+  return Number.isNaN(ms) ? undefined : ms
 }
 export function currentPercent(l: Limit, now = Date.now()): number {
   const at = resetMs(l)
@@ -454,26 +572,122 @@ async function loadLimits($: EngineInterface): Promise<void> {
 }
 
 // Ask the app for the latest plan windows; fall back to the shared store.
+// Runs every minute, so a window that resets clears its warning in time.
 async function syncLimits($: EngineInterface): Promise<void> {
   try {
     const u = await $.session.usage()
     if (u.rateLimits.length > 0) {
       await saveLimits($, u.rateLimits)
+      await checkWarnings($)
       return
     }
   } catch {
     // No usage from the app right now; use what another session saved.
   }
   await loadLimits($)
+  await checkWarnings($)
 }
 
-export const fmtReset = (iso: string | undefined, now = new Date()): string => {
-  if (!iso) return ''
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return ''
+// Raises a warning once per threshold per window: a closed band opens again
+// when a limit first crosses a threshold, and not again for that threshold
+// until its window resets or drops back below it. The band itself shows the
+// warning whenever a limit is past a threshold.
+async function checkWarnings($: EngineInterface): Promise<void> {
+  try {
+    const before = ((await $.store.get(WARNED_KEY)) ?? {}) as Announced
+    const { fresh, announced } = announce(limitWarnings(await read($, limits), warn), before)
+    if (JSON.stringify(announced) !== JSON.stringify(before)) await $.store.set(WARNED_KEY, announced)
+    if (fresh.length > 0 && (await read($, isCut))) await openBand($)
+  } catch {
+    // A warning is a courtesy; a failed check must not break the limits.
+  }
+}
+
+// A reset time as a clock time, with the weekday when it isn't today: "3:20 PM",
+// "Tue 9:00 AM".
+export const fmtClock = (ms: number, now = Date.now(), withDay = true): string => {
+  const d = new Date(ms)
   const time = `${d.getHours() % 12 === 0 ? 12 : d.getHours() % 12}:${pad(d.getMinutes())} ${d.getHours() < 12 ? 'AM' : 'PM'}`
-  const sameDay = d.toDateString() === now.toDateString()
-  return sameDay ? `Resets ${time}` : `Resets ${DAYS[d.getDay()]} ${time}`
+  return !withDay || d.toDateString() === new Date(now).toDateString() ? time : `${DAYS[d.getDay()]} ${time}`
+}
+
+// A limit's reset as a grid cell: "Resets" + "3:20 PM" while the window
+// counts, "New since" + "3:20 PM" once it has reset (short: "Reset", "New").
+// A 5-hour window always resets within 5 hours, so it never needs a weekday.
+export function resetCell(l: Limit, isShort: boolean, now = Date.now()): { label: string; value: string } | undefined {
+  const at = resetMs(l)
+  if (at === undefined) return undefined
+  const isPast = at <= now
+  return { label: isPast ? (isShort ? 'New' : 'New since') : (isShort ? 'Reset' : 'Resets'), value: fmtClock(at, now, l.kind !== 'five_hour') }
+}
+
+// ---- Warnings before a limit is reached ----
+// At the warning threshold (80% unless changed in the plugin's options) a
+// window turns amber with "close to limit"; at 95% it turns red with "almost at
+// limit". Only the percentages Claude Code reports are used.
+
+export const URGENT_AT = 95
+export type WarnLevel = 'warn' | 'urgent'
+export type WarnSettings = { isOn: boolean; warnAt: number }
+export type LimitWarning = { kind: string; name: string; level: WarnLevel; percent: number; resetsAt?: number }
+// Which level each window was last warned at, and in which window (its reset
+// time), so a warning is raised once per threshold per window.
+export type Announced = Record<string, { level: WarnLevel; window: number | null }>
+
+export const DEFAULT_WARN: WarnSettings = { isOn: true, warnAt: 80 }
+const LIMIT_NAMES: Record<string, string> = { five_hour: '5-hour', seven_day: 'Weekly' }
+
+// The plugin's options as settings: an unusable threshold falls back to 80,
+// and one at or above 95 leaves only the red state.
+export function warnSettings(options: Readonly<Record<string, unknown>> = {}): WarnSettings {
+  const raw = Number(options.warn_at)
+  const warnAt = Number.isFinite(raw) && raw >= 1 && raw <= 100 ? raw : DEFAULT_WARN.warnAt
+  return { isOn: options.warnings !== false, warnAt: Math.min(warnAt, URGENT_AT) }
+}
+
+export function warnLevel(percent: number, s: WarnSettings): WarnLevel | undefined {
+  if (!s.isOn) return undefined
+  return percent >= URGENT_AT ? 'urgent' : percent >= s.warnAt ? 'warn' : undefined
+}
+
+// The windows at or past a threshold right now, the most used first.
+export function limitWarnings(list: readonly Limit[], s: WarnSettings, now = Date.now()): LimitWarning[] {
+  const out: LimitWarning[] = []
+  for (const l of list) {
+    const name = LIMIT_NAMES[l.kind]
+    if (!name) continue
+    const percent = currentPercent(l, now)
+    const level = warnLevel(percent, s)
+    if (level) out.push({ kind: l.kind, name, level, percent, resetsAt: resetMs(l) })
+  }
+  return out.sort((a, b) => b.percent - a.percent)
+}
+
+export const warnText = (w: LimitWarning): string =>
+  `${w.name} limit ${Math.round(w.percent)}% — ${w.level === 'urgent' ? 'almost at limit' : 'close to limit'}`
+
+// The colour of a window's percent: amber past the threshold, red near 100%.
+export const warnColor = (level: WarnLevel | undefined): 'warning' | 'error' | undefined =>
+  level === 'urgent' ? 'error' : level === 'warn' ? 'warning' : undefined
+
+const RANK: Record<WarnLevel, number> = { warn: 1, urgent: 2 }
+// Two reset times a minute apart are the same window (the app can round them).
+const sameWindow = (a: number | null, b: number | null) => a === b || (a !== null && b !== null && Math.abs(a - b) < 60_000)
+
+// Compares the warnings now with those already raised: a window that crossed a
+// higher threshold, or a new window past one, is fresh; a window that dropped
+// back below a threshold (or reset) is forgotten, so it can warn again later.
+export function announce(warnings: readonly LimitWarning[], before: Announced): { fresh: LimitWarning[]; announced: Announced } {
+  const announced: Announced = {}
+  const fresh: LimitWarning[] = []
+  for (const w of warnings) {
+    const window = w.resetsAt ?? null
+    const prev = before[w.kind]
+    const isSame = prev !== undefined && sameWindow(prev.window, window)
+    if (!isSame || RANK[w.level] > RANK[prev.level]) fresh.push(w)
+    announced[w.kind] = { level: w.level, window }
+  }
+  return { fresh, announced }
 }
 
 // Close: the band becomes a blue line that shrinks into its centre (drawn by
@@ -483,7 +697,7 @@ async function closeBand($: EngineInterface): Promise<void> {
   await update($, foldRun, n => n + 1)
   await update($, foldStep, () => 1)
   const run = await read($, foldRun)
-  $.clock.after(FOLD_MS + FOLD_GRACE_MS, () => void finishFold($, run))
+  $.clock.after(FOLD_MS + FOLD_GRACE_MS, () => void finishFold($, run).catch(() => {}))
 }
 
 async function openBand($: EngineInterface): Promise<void> {
@@ -492,7 +706,7 @@ async function openBand($: EngineInterface): Promise<void> {
   await update($, foldStep, () => 2)
   await update($, isCut, () => false)
   const run = await read($, foldRun)
-  $.clock.after(FOLD_MS + FOLD_GRACE_MS, () => void finishFold($, run))
+  $.clock.after(FOLD_MS + FOLD_GRACE_MS, () => void finishFold($, run).catch(() => {}))
 }
 
 // Ends a fold once the window says its line finished (or the fallback timer
@@ -509,7 +723,10 @@ async function drawFold($: EngineInterface, e: RenderInput<'AbovePrompt'>, step:
   const elements = $.ui.resolve(e)
   const { Box, Text } = elements
   const run = await read($, foldRun)
-  if ('Client' in elements) {
+  // Only the desktop app and the terminal draw a Client; VS Code and the mobile
+  // apps refuse a tree with one, so they show a still line until the fold's
+  // timer swaps in the icon or the band.
+  if ((e.surface === 'desktop' || e.surface === 'terminal') && 'Client' in elements) {
     // The Client written plainly, as h("Client", { module }) with a fixed
     // module path, so the directory's checks can read which module it loads.
     const line = h('Client', { key: 'fold', module: './fold-line.tsx', props: { isClosing: step === 1, ms: FOLD_MS, run }, width: '100%' })
@@ -522,7 +739,8 @@ async function drawFold($: EngineInterface, e: RenderInput<'AbovePrompt'>, step:
   return <Text color="#5b93f0">━</Text>
 }
 
-export const register: Register = on => {
+export const register: Register = (on, options) => {
+  warn = warnSettings(options)
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     await $.command.register({ name: 'usage-band', description: 'Show the usage band again and open the full usage card' })
@@ -556,7 +774,10 @@ export const register: Register = on => {
   })
 
   on('session.measure', async ($, e, next) => {
-    if (e.changed.includes('rateLimits')) await saveLimits($, e.rateLimits)
+    if (e.changed.includes('rateLimits')) {
+      await saveLimits($, e.rateLimits)
+      await checkWarnings($)
+    }
     return next(e)
   })
 
