@@ -1,11 +1,25 @@
 {
   "name": "usage-band",
-  "version": "0.2.0",
-  "description": "A slim band above the message box with your Claude Code activity grid, tokens, streak and plan limits",
+  "version": "0.3.0",
+  "description": "A slim band above the message box with your Claude Code activity grid, tokens, streak and plan limits, and a warning before you reach a limit",
   "types": "./types/state.d.ts",
   "author": {
     "name": "rasu1654"
   },
   "license": "MIT",
-  "homepage": "https://github.com/rasu1654/usage-band"
+  "homepage": "https://github.com/rasu1654/usage-band",
+  "userConfig": {
+    "warnings": {
+      "type": "boolean",
+      "title": "Limit warnings",
+      "description": "Warn in the band when the 5-hour or weekly limit is close: its percent turns amber at the warning threshold, red at 95%.",
+      "default": true
+    },
+    "warn_at": {
+      "type": "number",
+      "title": "Warning threshold (%)",
+      "description": "The percent of a limit at which the band turns amber. 95% always turns red.",
+      "default": 80
+    }
+  }
 }
